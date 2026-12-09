@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { cleanUrl, readConfig, signIn, signUp, testConnection, writeConfig } from '../lib/session';
+import { changePassword, cleanUrl, readConfig, sendPasswordReset, signIn, signUp, testConnection, writeConfig } from '../lib/session';
 import { Field, Head } from './kit';
 
 export function Setup({ onDone }: { onDone: () => void }) {
@@ -108,6 +108,30 @@ export function Login({ onDone, onReset }: { onDone: () => void; onReset: () => 
             {busy ? 'Please wait…' : mode === 'in' ? 'Sign in' : 'Create account'}
           </button>
         </div>
+        {mode === 'in' && (
+          <button
+            type="button"
+            className="tlink grey"
+            style={{ marginTop: 10 }}
+            disabled={busy}
+            onClick={async () => {
+              setErr('');
+              setInfo('');
+              if (!/\S+@\S+\.\S+/.test(email)) return setErr('Type your email above first, then tap “Forgot password?”.');
+              setBusy(true);
+              try {
+                await sendPasswordReset(email);
+                setInfo('Check your email for a “Reset password” link. Open it on this phone to choose a new password.');
+              } catch (e2) {
+                setErr((e2 as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Forgot password?
+          </button>
+        )}
         <div className="btnrow">
           <button type="button" className="linkbtn" onClick={() => setMode(mode === 'in' ? 'up' : 'in')}>
             {mode === 'in' ? 'First time? Create the account' : 'Already have an account? Sign in'}
@@ -119,6 +143,47 @@ export function Login({ onDone, onReset }: { onDone: () => void; onReset: () => 
             Change
           </button>
         </p>
+      </form>
+    </div>
+  );
+}
+
+export function NewPassword({ onDone }: { onDone: () => void }) {
+  const [pw, setPw] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr('');
+    if (pw.length < 8) return setErr('Use at least 8 characters.');
+    if (pw !== pw2) return setErr('The two passwords don’t match.');
+    setBusy(true);
+    try {
+      await changePassword(pw);
+      onDone();
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="app">
+      <form className="scroll" onSubmit={submit}>
+        <Head eyebrow="Reset password" title="Choose a new password" />
+        <Field label="New password">
+          <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} required minLength={8} />
+        </Field>
+        <Field label="Type it again">
+          <input type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} required minLength={8} />
+        </Field>
+        {err && <p className="formerr">{err}</p>}
+        <div className="btnrow">
+          <button className="btn block" type="submit" disabled={busy}>
+            {busy ? 'Saving…' : 'Save new password'}
+          </button>
+        </div>
       </form>
     </div>
   );

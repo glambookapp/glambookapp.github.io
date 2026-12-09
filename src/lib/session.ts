@@ -119,6 +119,40 @@ export async function signUp(email: string, password: string) {
   return 'ok' as const;
 }
 
+export async function changePassword(newPassword: string) {
+  const sb = client();
+  if (!sb) throw new Error('Not connected');
+  if (newPassword.length < 8) throw new Error('Use at least 8 characters.');
+  const { error } = await sb.auth.updateUser({ password: newPassword });
+  if (error) throw new Error(friendlyAuth(error.message));
+}
+
+/** Sends a "reset your password" email whose link opens this app. */
+export async function sendPasswordReset(email: string) {
+  const sb = client();
+  if (!sb) throw new Error('Not connected');
+  const redirectTo = location.origin + location.pathname;
+  const { error } = await sb.auth.resetPasswordForEmail(email.trim(), { redirectTo });
+  if (error) throw new Error(friendlyAuth(error.message));
+}
+
+/** If the app was opened from a password-reset email, signs in with that link and returns true. */
+export async function takeRecoveryLink(): Promise<boolean> {
+  const h = location.hash.replace(/^#/, '');
+  if (!/(^|&)type=recovery(&|$)/.test(h) || !/access_token=/.test(h)) return false;
+  const p = new URLSearchParams(h);
+  const sb = client() ?? (await loadSiteConfig().then((c) => (c ? (writeConfig(c), client()) : null)));
+  history.replaceState(null, '', location.pathname + '#/');
+  if (!sb) return false;
+  try {
+    const { error } = await sb.auth.setSession({ access_token: p.get('access_token') ?? '', refresh_token: p.get('refresh_token') ?? '' });
+    if (error) throw error;
+  } catch {
+    throw new Error('That reset link has expired or was already used. On the sign-in screen, tap “Forgot password?” to get a new one.');
+  }
+  return true;
+}
+
 export async function signOut() {
   const sb = client();
   try {
@@ -134,6 +168,8 @@ function friendlyAuth(msg: string): string {
   if (/email not confirmed/i.test(msg)) return 'Please open the confirmation email first, then sign in.';
   if (/signups not allowed|signup is disabled/i.test(msg)) return 'New sign-ups are turned off for this app.';
   if (/password should be/i.test(msg)) return 'Password must be at least 8 characters.';
+  if (/same.*password|different from the old/i.test(msg)) return 'The new password must be different from the old one.';
+  if (/rate limit|too many/i.test(msg)) return 'Too many tries. Please wait a few minutes.';
   if (/fetch|network|load failed/i.test(msg)) return 'No internet connection. Try again when you’re online.';
   return msg;
 }

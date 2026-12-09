@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { store } from '../lib/store';
 import { exportBackup, exportCsv, lastBackupDate, restoreBackup } from '../lib/backup';
-import { readConfig, signOut, writeConfig } from '../lib/session';
+import { changePassword, readConfig, signOut, writeConfig } from '../lib/session';
 import { inr, live } from '../lib/logic';
 import { CATEGORIES, type Package } from '../lib/types';
 import { BackLink, Chips, Field, Head, KV, Label, parseAmount, Sheet, TopBar, toast, useAction, useDB, useStoreVersion } from './kit';
@@ -191,6 +191,7 @@ export function Settings({ onSignedOut }: { onSignedOut: () => void }) {
         <p className="sub" style={{ fontSize: 12 }}>
           {cfg?.mode === 'cloud' ? `Database: ${cfg.url.replace(/^https?:\/\//, '')}` : 'Sample mode'}
         </p>
+        {cfg?.mode === 'cloud' && <ChangePassword />}
         <div className="btnrow">
           {cfg?.mode === 'cloud' ? (
             <button
@@ -291,5 +292,51 @@ function PackageSheet({ pkg, onClose }: { pkg: Partial<Package>; onClose: () => 
         </>
       )}
     </Sheet>
+  );
+}
+
+function ChangePassword() {
+  const [open, setOpen] = useState(false);
+  const [pw, setPw] = useState('');
+  const [pw2, setPw2] = useState('');
+  const { busy, run } = useAction();
+  if (!open)
+    return (
+      <div className="btnrow">
+        <button className="btn outline" onClick={() => setOpen(true)}>
+          Change password
+        </button>
+      </div>
+    );
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          if (pw.length < 8) throw new Error('Use at least 8 characters.');
+          if (pw !== pw2) throw new Error('The two passwords don’t match.');
+          if (!navigator.onLine) throw new Error('You need internet to change the password.');
+          await changePassword(pw);
+          setPw('');
+          setPw2('');
+          setOpen(false);
+        }, 'Password changed');
+      }}
+    >
+      <Field label="New password" hint="at least 8 characters">
+        <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
+      </Field>
+      <Field label="Type it again">
+        <input type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} />
+      </Field>
+      <div className="btnrow two">
+        <button type="button" className="btn outline" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        <button type="submit" className="btn" disabled={busy}>
+          {busy ? 'Saving…' : 'Save password'}
+        </button>
+      </div>
+    </form>
   );
 }

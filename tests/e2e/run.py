@@ -58,7 +58,14 @@ class FakeSupabase:
             user = {'id': '11111111-1111-4111-8111-111111111111', 'aud': 'authenticated', 'role': 'authenticated', 'email': body.get('email'), 'app_metadata': {}, 'user_metadata': {}, 'created_at': '2026-01-01T00:00:00Z'}
             return js({'access_token': 'header.' + 'eyJzdWIiOiIxMTExIn0' + '.sig', 'token_type': 'bearer', 'expires_in': 3600, 'expires_at': now + 3600, 'refresh_token': 'refresh', 'user': user})
         if path == '/auth/v1/user':
-            return js({'id': '11111111-1111-4111-8111-111111111111', 'aud': 'authenticated', 'email': 'artist@example.com'})
+            if req.method == 'PUT':
+                body = json.loads(req.post_data or '{}')
+                if 'password' in body:
+                    self.password_changes = getattr(self, 'password_changes', 0) + 1
+            return js({'id': '11111111-1111-4111-8111-111111111111', 'aud': 'authenticated', 'role': 'authenticated', 'email': 'artist@example.com', 'app_metadata': {}, 'user_metadata': {}, 'created_at': '2026-01-01T00:00:00Z'})
+        if path == '/auth/v1/recover':
+            self.recover_requests = getattr(self, 'recover_requests', 0) + 1
+            return js({})
         if path == '/auth/v1/logout':
             return route.fulfill(status=204, headers=cors, body='')
         m = re.match(r'^/rest/v1/(\w+)$', path)
@@ -327,6 +334,54 @@ def cloud_flow(browser):
     ctx2.close()
     ctx.close()
 
+def password_flows(browser):
+    fake = FakeSupabase()
+    ctx, page = new_page(browser, 'password')
+    ctx.route(f'{SB}/**', fake.handle)
+    page.goto(f'http://127.0.0.1:{PORT}/')
+    page.get_by_label('Supabase project URL').fill('https://testproj.supabase.co')
+    page.get_by_label('Anon public key').fill('anon-key-123')
+    page.get_by_role('button', name='Connect').click()
+    # Forgot password from the sign-in screen
+    page.get_by_role('button', name='Forgot password?').click()
+    expect(page.locator('.formerr')).to_contain_text('Type your email')
+    page.get_by_label('Email').fill('artist@example.com')
+    page.get_by_role('button', name='Forgot password?').click()
+    expect(page.get_by_text('Check your email for a')).to_be_visible()
+    assert getattr(fake, 'recover_requests', 0) == 1, 'reset email not requested'
+    # Opening the link from the email
+    now = int(time.time())
+    import base64
+    b64 = lambda o: base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip('=')
+    tok = b64({'alg': 'HS256', 'typ': 'JWT'}) + '.' + b64({'sub': '11111111-1111-4111-8111-111111111111', 'exp': now + 3600, 'role': 'authenticated', 'aud': 'authenticated'}) + '.sig'
+    # A broken link shows a clear message instead of failing silently
+    page.goto(f'http://127.0.0.1:{PORT}/#access_token=broken&refresh_token=x&type=recovery')
+    expect(page.get_by_text('reset link has expired')).to_be_visible()
+    page.goto(f'http://127.0.0.1:{PORT}/#access_token={tok}&expires_at={now+3600}&expires_in=3600&refresh_token=refresh&token_type=bearer&type=recovery')
+    expect(page.get_by_role('heading', name='Choose a new password')).to_be_visible()
+    page.get_by_label('New password').fill('newpass123')
+    page.get_by_label('Type it again').fill('different1')
+    page.get_by_role('button', name='Save new password').click()
+    expect(page.locator('.formerr')).to_contain_text('don’t match')
+    page.get_by_label('Type it again').fill('newpass123')
+    page.get_by_role('button', name='Save new password').click()
+    expect(page.get_by_role('heading', name='A free day')).to_be_visible()
+    assert getattr(fake, 'password_changes', 0) == 1, 'password not changed after reset link'
+    assert 'access_token' not in page.url, 'token left in the address bar'
+    # Change password from Settings while signed in
+    page.goto(f'http://127.0.0.1:{PORT}/#/settings')
+    page.get_by_role('button', name='Change password').click()
+    page.get_by_label('New password').fill('short')
+    page.get_by_label('Type it again').fill('short')
+    page.get_by_role('button', name='Save password').click()
+    expect(page.locator('.toast')).to_contain_text('8 characters')
+    page.get_by_label('New password').fill('another-pass-9')
+    page.get_by_label('Type it again').fill('another-pass-9')
+    page.get_by_role('button', name='Save password').click()
+    expect(page.locator('.toast')).to_have_text('Password changed')
+    assert fake.password_changes == 2, 'password not changed from settings'
+    ctx.close()
+
 if __name__ == '__main__':
     import os
     os.makedirs(SHOTS, exist_ok=True)
@@ -336,6 +391,7 @@ if __name__ == '__main__':
         check('Sample mode: full booking, payment, invoice, settings, diary, money', lambda: demo_flow(browser))
         check('Random Mondays, month ends, leap year, year end, midnight', lambda: random_mondays(browser))
         check('Cloud: sign-in, offline saves, reopen offline, reconnect, outage, second phone', lambda: cloud_flow(browser))
+        check('Passwords: forgot-password email, reset link, change in Settings', lambda: password_flows(browser))
         browser.close()
     httpd.shutdown()
     for r in results:

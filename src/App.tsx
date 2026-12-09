@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { boot, type Phase } from './lib/session';
+import { boot, takeRecoveryLink, type Phase } from './lib/session';
 import { store } from './lib/store';
-import { Login, Setup } from './ui/Auth';
+import { Login, NewPassword, Setup } from './ui/Auth';
 import { Today } from './ui/Today';
 import { Diary } from './ui/Diary';
 import { Clients, ClientDetail } from './ui/Clients';
@@ -51,13 +51,14 @@ class Guard extends React.Component<{ children: React.ReactNode; resetKey: strin
 }
 
 export function App() {
-  const [phase, setPhase] = useState<Phase | 'loading' | 'failed'>('loading');
+  const [phase, setPhase] = useState<Phase | 'loading' | 'failed' | 'recovery'>('loading');
   const [bootErr, setBootErr] = useState('');
   const path = useHashPath();
 
   const start = useCallback(() => {
     setPhase('loading');
-    boot()
+    takeRecoveryLink()
+      .then((rec) => (rec ? 'recovery' : boot()))
       .then(setPhase)
       .catch((e) => {
         setBootErr(String(e?.message ?? e));
@@ -66,6 +67,13 @@ export function App() {
   }, []);
 
   useEffect(start, [start]);
+
+  // A password-reset link can also arrive while the app is already open.
+  useEffect(() => {
+    const onHash = () => /(^#|&)type=recovery(&|$)/.test(location.hash) && start();
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [start]);
 
   // Keep the online copy fresh: when the app comes back, when the internet returns, and every minute.
   useEffect(() => {
@@ -119,6 +127,7 @@ export function App() {
       </div>
     );
   if (phase === 'setup') return <Setup onDone={start} />;
+  if (phase === 'recovery') return <NewPassword onDone={start} />;
   if (phase === 'login' || path[0] === 'login')
     return (
       <Login
