@@ -39,10 +39,31 @@ export function client(): SupabaseClient | null {
 
 export type Phase = 'setup' | 'login' | 'ready';
 
+/**
+ * The owner can pre-connect the app by putting the database address and public key in config.json
+ * next to index.html. Then the artist only signs in: no setup screen.
+ */
+export async function loadSiteConfig(): Promise<Config | null> {
+  try {
+    const res = await fetch('./config.json', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const c = await res.json();
+    const url = typeof c?.supabaseUrl === 'string' ? cleanUrl(c.supabaseUrl) : '';
+    const key = typeof c?.supabaseAnonKey === 'string' ? c.supabaseAnonKey.trim() : '';
+    const keyOk = /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(key) || /^sb_publishable_[\w-]{10,}$/.test(key);
+    if (url.startsWith('https://') && keyOk) return { mode: 'cloud', url, key };
+  } catch {}
+  return null;
+}
+
 /** Starts the app. Never blocks on the internet: if offline, the last account's phone copy opens. */
 export async function boot(): Promise<Phase> {
-  const cfg = readConfig();
-  if (!cfg) return 'setup';
+  let cfg = readConfig();
+  if (!cfg) {
+    cfg = await loadSiteConfig();
+    if (!cfg) return 'setup';
+    writeConfig(cfg);
+  }
   if (cfg.mode === 'demo') {
     await store.open('demo', null);
     await seedDemo();

@@ -18,6 +18,7 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // Supabase and others: never cached
+  if (url.pathname.endsWith('/config.json')) return; // always read fresh
   if (req.mode === 'navigate') {
     // Newest app when online, saved copy when offline.
     e.respondWith(
