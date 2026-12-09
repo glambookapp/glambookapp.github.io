@@ -3,7 +3,7 @@ import { store } from '../lib/store';
 import { fmtDate, todayStr } from '../lib/dates';
 import { bookingStatus, dueFor, firstDate, inr, live, paidFor } from '../lib/logic';
 import { SOURCES, type Client } from '../lib/types';
-import { BackLink, Chips, Empty, Field, fmtPhone, go, Head, Item, KV, Label, Nav, openExternal, Sheet, telLink, TopBar, useAction, useDB, waLink } from './kit';
+import { Avatar, BackLink, Chips, ContactButtons, Empty, Field, fmtPhone, go, Icon, Item, KV, Label, Nav, openExternal, Sheet, telLink, TopBar, useAction, useDB, waLink } from './kit';
 import { SyncBanner } from './SyncBanner';
 
 export function Clients({ openNew }: { openNew?: boolean }) {
@@ -23,31 +23,34 @@ export function Clients({ openNew }: { openNew?: boolean }) {
     <div className="app">
       <div className="scroll">
         <SyncBanner />
-        <TopBar left={<span className="title">Clients</span>} right={<button className="linkbtn" onClick={() => setAdding(true)}>+ Client</button>} />
-        <Head eyebrow={`${list.length} client${list.length === 1 ? '' : 's'}`} title="Clients" />
-        <div className="search" style={{ marginTop: 14 }}>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5c5c5c" strokeWidth="1.8" strokeLinecap="round">
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
-          <input type="search" aria-label="Search clients" placeholder="Name or phone number" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="topbar">
+          <div>
+            <div className="eyebrow">{list.length} client{list.length === 1 ? '' : 's'}</div>
+            <h1 className="h1">Clients</h1>
+          </div>
+          <button className="linkbtn" onClick={() => setAdding(true)}>
+            <Icon name="userplus" size={16} /> Add
+          </button>
         </div>
-        <Label>All clients</Label>
-        {list.length === 0 && <Empty>{q ? 'No one matches that search.' : 'No clients yet. Add your first one.'}</Empty>}
+        <div className="search" style={{ marginTop: 12 }}>
+          <Icon name="search" size={18} color="var(--grey)" />
+          <input type="search" aria-label="Search clients" placeholder="Search name or phone" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <div style={{ height: 12 }} />
+        {list.length === 0 && <p className="empty">{q ? 'No one matches that search.' : 'No clients yet. Tap Add.'}</p>}
         {list.map((c) => {
           const bs = (bookingsBy.get(c.id) ?? []).filter((b) => b.status !== 'cancelled');
           const upcoming = bs.map((b) => ({ b, d: firstDate(db, b.id) })).filter((x) => x.d && x.d >= today).sort((a, b) => (a.d! < b.d! ? -1 : 1))[0];
           const due = bs.reduce((s, b) => s + dueFor(db, b), 0);
-          const st = upcoming ? bookingStatus(db, upcoming.b, today) : null;
           return (
             <Item
               key={c.id}
+              avatar={c.name}
               name={c.name}
-              status={due > 0 ? `${inr(due)} due` : st?.text}
-              tone={due > 0 ? 'red' : st?.tone ?? 'grey'}
-              bar={upcoming ? (st?.tone ?? 'grey') : 'grey'}
-              line={[fmtPhone(c.phone), c.city].filter(Boolean).join(' · ') || 'No phone saved'}
-              line2={upcoming ? `Next: ${upcoming.b.title || upcoming.b.category}, ${fmtDate(upcoming.d!, 'day')}` : `${bs.length} booking${bs.length === 1 ? '' : 's'}`}
+              status={due > 0 ? `${inr(due)} due` : undefined}
+              tone={due > 0 ? 'red' : upcoming ? 'green' : 'grey'}
+              line={upcoming ? `Next: ${upcoming.b.title || upcoming.b.category}, ${fmtDate(upcoming.d!, 'day')}` : `${bs.length} booking${bs.length === 1 ? '' : 's'}${c.city ? ' · ' + c.city : ''}`}
+              trail={c.phone ? <ContactButtons phone={c.phone} text={`Hi ${c.name.split(' ')[0]}, `} /> : undefined}
               onClick={() => go('client/' + c.id)}
             />
           );
@@ -163,50 +166,89 @@ export function ClientDetail({ id }: { id: string }) {
   return (
     <div className="app">
       <div className="scroll">
-        <SyncBanner />
-        <TopBar left={<BackLink label="Clients" to="clients" />} right={<button className="linkbtn" onClick={() => setEditing(true)}>Edit</button>} />
-        <Head eyebrow={['Client', c.source && `via ${c.source}`].filter(Boolean).join(' · ')} title={c.name} sub={[fmtPhone(c.phone), c.city, `since ${fmtDate(c.created_at.slice(0, 10), 'dm')} ${c.created_at.slice(0, 4)}`].filter(Boolean).join(' · ')} />
-        <div className="btnrow two">
-          <button className="btn" disabled={!c.phone} onClick={() => openExternal(waLink(c.phone, `Hi ${first}, `))}>
-            WhatsApp
-          </button>
-          <a className="btn outline" href={telLink(c.phone) || undefined} aria-disabled={!c.phone}>
-            Call
-          </a>
+        <div className="phead">
+          <SyncBanner />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <button className="backbtn" style={{ background: 'rgba(255,255,255,0.22)', color: '#fff', boxShadow: 'none' }} aria-label="Back to clients" onClick={() => go('clients')}>
+              <Icon name="back" size={20} />
+            </button>
+            <button className="linkbtn" style={{ background: 'rgba(255,255,255,0.22)', color: '#fff', boxShadow: 'none' }} onClick={() => setEditing(true)}>
+              Edit
+            </button>
+          </div>
+        </div>
+        <div className="pcard">
+          <span className="ring">
+            <Avatar name={c.name} size={72} />
+          </span>
+          <div style={{ fontSize: 19, fontWeight: 700, marginTop: 8 }}>{c.name}</div>
+          <div className="eyebrow">{[fmtPhone(c.phone), c.city].filter(Boolean).join(' · ') || 'No phone saved'}</div>
+          {c.source && (
+            <div style={{ marginTop: 8 }}>
+              <span className="status" style={{ color: 'var(--purple)', background: 'var(--purple-bg)' }}>
+                via {c.source}
+              </span>
+            </div>
+          )}
+          <div className="btnrow three" style={{ width: '100%' }}>
+            <button className="pillbtn green" style={{ height: 44, justifyContent: 'center' }} disabled={!c.phone} onClick={() => openExternal(waLink(c.phone, `Hi ${first}, `))}>
+              <Icon name="chat" size={17} />
+              WhatsApp
+            </button>
+            <a className="pillbtn blue" style={{ height: 44, justifyContent: 'center' }} href={telLink(c.phone) || undefined}>
+              <Icon name="phone" size={17} />
+              Call
+            </a>
+            <a className="pillbtn pink" style={{ height: 44, justifyContent: 'center' }} href={`#/new?client=${c.id}`}>
+              <Icon name="calplus" size={17} />
+              Book
+            </a>
+          </div>
+          <div className="stats">
+            <div>
+              <b>{bs.length}</b>
+              <span>Bookings</span>
+            </div>
+            <div>
+              <b className="green">{inr(totalPaid)}</b>
+              <span>Paid</span>
+            </div>
+            <div>
+              <b style={{ color: totalDue > 0 ? 'var(--orange)' : undefined }}>{inr(totalDue)}</b>
+              <span>Due</span>
+            </div>
+          </div>
         </div>
         {c.allergy && (
           <div className="note">
-            <span className="bar" />
-            <span>
-              <span className="k">ALLERGY</span>
-              <br />
-              <span style={{ fontSize: 14 }}>{c.allergy}</span>
-            </span>
+            <Icon name="alert" size={18} color="var(--red)" />
+            <span style={{ fontSize: 13, fontWeight: 500 }}>Allergy: {c.allergy}</span>
           </div>
         )}
-        <Label aside={<a className="tlink" href={`#/new?client=${c.id}`}>+ Booking</a>}>Bookings</Label>
-        {bs.length === 0 && <Empty>No bookings yet.</Empty>}
+        <h2 className="label">
+          <span>Bookings</span>
+          <a className="aside" href={`#/new?client=${c.id}`}>
+            + New
+          </a>
+        </h2>
+        {bs.length === 0 && <p className="empty">No bookings yet.</p>}
         {bs.map(({ b, d }) => {
           const st = bookingStatus(db, b, today);
           return <Item key={b.id} name={b.title || b.category} status={st.text} tone={st.tone} line={`${d ? fmtDate(d, 'day') : 'No date'} · ${inr(b.total)}`} onClick={() => go('booking/' + b.id)} />;
         })}
-        {bs.length > 0 && (
-          <>
-            <KV k="Paid so far" v={inr(totalPaid)} tone="green" />
-            <KV k="Balance" v={inr(totalDue)} tone={totalDue > 0 ? 'red' : undefined} strong={totalDue > 0} />
-          </>
-        )}
-        {(c.skin_type || c.shade || c.likes) && <Label>Skin notes</Label>}
+        {(c.skin_type || c.shade || c.likes) && <h2 className="label">Skin notes</h2>}
         {c.skin_type && <KV k="Skin" v={c.skin_type} />}
         {c.shade && <KV k="Shade" v={c.shade} />}
         {c.likes && <KV k="Likes" v={c.likes} />}
         {c.notes && (
           <>
-            <Label>Notes</Label>
-            <p style={{ marginTop: 10, fontSize: 14, whiteSpace: 'pre-wrap' }}>{c.notes}</p>
+            <h2 className="label">Notes</h2>
+            <p className="card" style={{ fontSize: 13.5, whiteSpace: 'pre-wrap' }}>
+              {c.notes}
+            </p>
           </>
         )}
-        <div className="btnrow" style={{ marginTop: 30 }}>
+        <div className="btnrow" style={{ marginTop: 24 }}>
           <button
             className="tlink grey"
             onClick={() => {

@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import { store, uid } from '../lib/store';
 import { addDays, fmtDate, fmtTime, isDateStr, isTimeStr, leaveBy, todayStr } from '../lib/dates';
 import { findClashes, inr, itemsTotal, live, suggestedAdvance } from '../lib/logic';
-import { CATEGORIES, PAY_MODES, SOURCES, type Client, type LineItem, type TableName } from '../lib/types';
-import { CheckIcon, Chips, Field, fmtPhone, go, Head, Label, openExternal, parseAmount, useAction, useDB, waLink, WhatsAppIcon } from './kit';
+import { PAY_MODES, type Client, type LineItem, type TableName } from '../lib/types';
+import { Avatar, CheckIcon, Chips, Field, fmtPhone, go, Head, Icon, Label, openExternal, parseAmount, useAction, useDB, waLink } from './kit';
 
 export interface DraftEvent {
   id: string;
@@ -42,363 +42,387 @@ export function makeEvents(category: string, count: number, startDate: string, e
   return out;
 }
 
+const TIMES = ['04:00', '05:00', '06:00', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00'];
+
 export function NewBooking() {
   const db = useDB();
   const q = useMemo(query, []);
   const settings = store.settings;
-  const [step, setStep] = useState(1);
+  const today = todayStr();
   const [err, setErr] = useState('');
   const { busy, run } = useAction();
+  const draftBookingId = useMemo(uid, []);
 
-  // Step 1
+  // 1. Who
   const [clientId, setClientId] = useState<string>(q.get('client') ?? '');
   const [newClient, setNewClient] = useState<{ name: string; phone: string } | null>(null);
-  const [source, setSource] = useState('');
   const [search, setSearch] = useState('');
-  // Step 2
-  const [category, setCategory] = useState('Bridal');
+  const [searching, setSearching] = useState(false);
+  // 2. What
   const [pkgId, setPkgId] = useState<string>('');
   const [custom, setCustom] = useState({ name: '', price: '' });
   const [addons, setAddons] = useState<Record<string, number>>({});
-  // Step 3
-  const [events, setEvents] = useState<DraftEvent[]>([]);
-  // Step 4
-  const [advPct, setAdvPct] = useState<string>(String(settings?.advance_pct ?? 40) + '%');
-  const [advance, setAdvance] = useState<string>('');
+  const [showAddons, setShowAddons] = useState(false);
+  // 3. When
+  const startDate = q.get('date') && isDateStr(q.get('date')) ? q.get('date')! : '';
+  const [date, setDate] = useState(startDate);
+  const [time, setTime] = useState('');
+  const [travel, setTravel] = useState(30);
+  const [venue, setVenue] = useState('');
+  const [extraEvents, setExtraEvents] = useState<DraftEvent[] | null>(null); // for packages with several events
+  // 4. Advance
+  const [advChoice, setAdvChoice] = useState<string>('');
+  const [advCustom, setAdvCustom] = useState('');
   const [mode, setMode] = useState('UPI');
-  const [notes, setNotes] = useState('');
-  // Done
   const [done, setDone] = useState<{ bookingId: string; status: 'confirmed' | 'held' | 'enquiry'; message: string; phone: string } | null>(null);
-  const draftBookingId = useMemo(uid, []);
 
-  const clients = live(db.clients).sort((a, b) => (a.created_at > b.created_at ? -1 : 1));
+  const clients = live(db.clients).sort((a, b) => (a.updated_at > b.updated_at ? -1 : 1));
   const client: Pick<Client, 'name' | 'phone'> | undefined = newClient ?? clients.find((c) => c.id === clientId);
   const packages = live(db.packages).filter((p) => !p.is_addon).sort((a, b) => a.sort - b.sort);
   const addonList = live(db.packages).filter((p) => p.is_addon).sort((a, b) => a.sort - b.sort);
-  const pkgsForCat = packages.filter((p) => p.category === category);
   const pkg = packages.find((p) => p.id === pkgId);
+  const category = pkg?.category ?? 'Other';
+  const eventsCount = pkgId === 'custom' ? 1 : pkg?.events_count ?? 1;
+  const multi = eventsCount > 1;
 
   const items: LineItem[] = useMemo(() => {
     const out: LineItem[] = [];
     if (pkgId === 'custom') {
       const price = parseAmount(custom.price);
-      if (custom.name.trim() || price > 0) out.push({ name: custom.name.trim() || category, price: price > 0 ? price : 0, qty: 1 });
+      if (custom.name.trim() || price > 0) out.push({ name: custom.name.trim() || 'Makeup', price: price > 0 ? price : 0, qty: 1 });
     } else if (pkg) out.push({ name: pkg.name, detail: pkg.description, price: pkg.price, qty: 1 });
     for (const a of addonList) {
       const n = addons[a.id] ?? 0;
       if (n > 0) out.push({ name: a.name, detail: a.description, price: a.price, qty: n });
     }
     return out;
-  }, [pkgId, pkg, custom, addons, addonList, category]);
+  }, [pkgId, pkg, custom, addons, addonList]);
   const total = itemsTotal(items);
 
+  // Events: one picked with the date strip, or several for multi-event packages
+  const events: DraftEvent[] = useMemo(() => {
+    if (multi && extraEvents) return extraEvents;
+    if (!date || !time) return [];
+    return [{ id: draftBookingId + '-e1', name: pkg?.category === 'Bridal' ? 'Wedding' : pkg?.name ?? (custom.name || 'Appointment'), date, start_time: time, duration_min: DEFAULT_DURATION[category] ?? 120, travel_min: travel, venue }];
+  }, [multi, extraEvents, date, time, travel, venue, pkg, custom.name, category, draftBookingId]);
+
   const clashes = useMemo(() => findClashes(db, events.filter((e) => isDateStr(e.date) && isTimeStr(e.start_time)).map((e) => ({ ...e, booking_id: draftBookingId }))), [db, events, draftBookingId]);
+  const pct = settings?.advance_pct ?? 40;
+  const advOptions = total > 0 ? [`${pct}%|${inr(suggestedAdvance(total, pct))}`, `50%|${inr(suggestedAdvance(total, 50))}`, 'Full|' + inr(total), 'Other', 'Later'] : ['Other', 'Later'];
+  const advanceAmt = advChoice.startsWith('Later') ? 0 : advChoice.startsWith('Other') ? parseAmount(advCustom || '0') : advChoice.startsWith('Full') ? total : advChoice ? suggestedAdvance(total, Number(advChoice.split('%')[0])) : 0;
 
-  const pctValue = advPct === 'Custom' ? null : Number(advPct.replace('%', ''));
-  const advanceAmt = pctValue === null ? parseAmount(advance || '0') : suggestedAdvance(total, pctValue);
+  // Day strip: next 45 days, with dots on busy days
+  const busyDays = new Set(live(db.events).filter((e) => db.bookings.find((b) => b.id === e.booking_id && b.status !== 'cancelled' && !b.deleted_at)).map((e) => e.date));
+  const strip = Array.from({ length: 45 }, (_, i) => addDays(startDate && startDate < today ? startDate : today, i));
 
-  const next = () => {
-    setErr('');
-    if (step === 1) {
-      if (!client || !client.name.trim()) return setErr('Choose a client or add a new one.');
-      if (newClient) {
-        const digits = newClient.phone.replace(/\D/g, '').slice(-10);
-        const dup = digits.length === 10 ? clients.find((c) => c.phone.replace(/\D/g, '').slice(-10) === digits) : undefined;
-        if (dup) {
-          if (confirm(`${dup.name} already has the number ${fmtPhone(dup.phone)}. Use her existing profile?`)) {
-            setClientId(dup.id);
-            setNewClient(null);
-          } else return;
-        }
-      }
-    }
-    if (step === 2) {
-      if (!items.length) return setErr('Choose a package, or enter a custom service and price.');
-      if (pkgId === 'custom' && !(parseAmount(custom.price) >= 0)) return setErr('Enter a valid price.');
-      const count = pkgId === 'custom' ? 1 : pkg?.events_count ?? 1;
-      const startDate = q.get('date') && isDateStr(q.get('date')) ? q.get('date')! : '';
-      setEvents((ev) => (ev.length ? ev : makeEvents(category, count, startDate)));
-    }
-    if (step === 3) {
-      if (!events.length) return setErr('Add at least one event.');
-      const bad = events.find((e) => !isDateStr(e.date) || !isTimeStr(e.start_time));
-      if (bad) return setErr(`Choose a date and time for ${bad.name || 'each event'}.`);
-      const past = events.find((e) => e.date < todayStr());
-      if (past && !confirm(`${past.name} is on a date that has already passed. Continue?`)) return;
-      if (advPct !== 'Custom') setAdvance('');
-    }
-    setStep(step + 1);
-    document.querySelector('.scroll')?.scrollTo(0, 0);
+  const pickPackage = (id: string) => {
+    setPkgId(id);
+    const p = packages.find((x) => x.id === id);
+    if (p && p.events_count > 1) setExtraEvents(makeEvents(p.category, p.events_count, date || '').map((e) => ({ ...e, start_time: '', travel_min: 30 })));
+    else setExtraEvents(null);
   };
 
-  const confirmBooking = (asEnquiry = false) =>
+  const confirmBooking = () =>
     run(async () => {
       setErr('');
-      if (!client) throw new Error('Choose a client first.');
-      if (!asEnquiry && clashes.size && !confirm('One or more events clash with another booking. Book anyway?')) return;
-      if (!asEnquiry && !(advanceAmt >= 0)) throw new Error('Enter a valid advance amount.');
+      if (!client || !client.name.trim()) throw new Error('Choose who the booking is for.');
+      if (!items.length) throw new Error('Choose a service.');
+      if (!events.length) throw new Error(multi ? 'Add a date and time for each event.' : 'Choose a date and time.');
+      const bad = events.find((e) => !isDateStr(e.date) || !isTimeStr(e.start_time));
+      if (bad) throw new Error(`Choose a date and time for ${bad.name}.`);
+      if (!advChoice) throw new Error('Choose the advance received, or tap Later.');
+      if (!(advanceAmt >= 0)) throw new Error('Enter a valid advance amount.');
       if (advanceAmt > total) throw new Error('The advance is more than the total.');
+      if (clashes.size && !confirm('This clashes with another booking. Book anyway?')) return;
       const changes: { table: TableName; row: any }[] = [];
       let cid = clientId;
       if (newClient) {
-        cid = uid();
-        changes.push({ table: 'clients', row: { id: cid, name: newClient.name.trim(), phone: newClient.phone.trim(), source } });
-      } else if (source && !clients.find((c) => c.id === cid)?.source) {
-        changes.push({ table: 'clients', row: { id: cid, source } });
+        const digits = newClient.phone.replace(/\D/g, '').slice(-10);
+        const dup = digits.length === 10 ? clients.find((c) => c.phone.replace(/\D/g, '').slice(-10) === digits) : undefined;
+        if (dup && confirm(`${dup.name} already has this number. Use her profile?`)) cid = dup.id;
+        else {
+          cid = uid();
+          changes.push({ table: 'clients', row: { id: cid, name: newClient.name.trim(), phone: newClient.phone.trim() } });
+        }
       }
-      const status = asEnquiry ? 'enquiry' : advanceAmt > 0 ? 'confirmed' : 'held';
+      const status = advanceAmt > 0 ? 'confirmed' : 'held';
       const holdHours = settings?.hold_hours ?? 48;
-      const title = pkgId === 'custom' ? custom.name.trim() || category : events.length > 1 ? `${category === 'Bridal' ? 'Wedding' : category}, ${events.length} events` : events[0]?.name || category;
+      const title = pkgId === 'custom' ? custom.name.trim() || 'Makeup' : events.length > 1 ? `${category === 'Bridal' ? 'Wedding' : category}, ${events.length} events` : pkg?.name ?? category;
       changes.push({
         table: 'bookings',
-        row: { id: draftBookingId, client_id: cid, category, title, status, items, total, hold_until: status === 'held' ? new Date(Date.now() + holdHours * 3600_000).toISOString() : null, invoice_no: null, notes },
+        row: { id: draftBookingId, client_id: cid, category, title, status, items, total, hold_until: status === 'held' ? new Date(Date.now() + holdHours * 3600_000).toISOString() : null, invoice_no: null, notes: '' },
       });
-      for (const e of events) changes.push({ table: 'events', row: { ...e, booking_id: draftBookingId } });
-      if (!asEnquiry && advanceAmt > 0) changes.push({ table: 'payments', row: { booking_id: draftBookingId, amount: advanceAmt, mode, paid_on: todayStr(), note: 'Advance' } });
+      for (const e of events) changes.push({ table: 'events', row: { ...e, id: e.id.includes('-e1') ? uid() : e.id, booking_id: draftBookingId } });
+      if (advanceAmt > 0) changes.push({ table: 'payments', row: { booking_id: draftBookingId, amount: advanceAmt, mode, paid_on: todayStr(), note: 'Advance' } });
       await store.saveMany(changes);
 
       const firstName = client.name.trim().split(' ')[0];
-      const d1 = events[0]?.date;
-      const d2 = events[events.length - 1]?.date;
+      const d1 = events[0].date;
+      const d2 = events[events.length - 1].date;
       const when = d1 === d2 ? `${fmtDate(d1, 'day')} at ${fmtTime(events[0].start_time)}` : `${fmtDate(d1, 'dm')} to ${fmtDate(d2, 'dm')}`;
       const biz = settings?.business_name || 'us';
       const message =
         status === 'confirmed'
-          ? `Hi ${firstName}, your ${title.toLowerCase()} booking with ${biz} is confirmed for ${when}. Advance of ${inr(advanceAmt)} received, thank you! Balance ${inr(total - advanceAmt)}.`
-          : status === 'held'
-            ? `Hi ${firstName}, I’ve held ${when} for your ${title.toLowerCase()} (${inr(total)}). Please send the advance within ${holdHours} hours to confirm the booking.`
-            : `Hi ${firstName}, thank you for your enquiry about ${when}. The ${title.toLowerCase()} is ${inr(total)}. Shall I hold the date for you?`;
+          ? `Hi ${firstName}, your booking with ${biz} is confirmed for ${when}. Advance of ${inr(advanceAmt)} received, thank you! Balance ${inr(total - advanceAmt)}.`
+          : `Hi ${firstName}, I’ve held ${when} for you (${inr(total)}). Please send the advance within ${holdHours} hours to confirm.`;
       setDone({ bookingId: draftBookingId, status, message, phone: client.phone });
     });
 
   if (done) return <Done done={done} />;
 
-  const stepTitles = ['Who is the booking for?', `What is ${client?.name.split(' ')[0] || 'she'} booking?`, 'When and where?', 'Take the advance'];
-  const eyebrows = ['Client', 'Service', 'Dates & place', 'Advance'];
+  const matches = search
+    ? clients.filter((c) => c.name.toLowerCase().includes(search.toLowerCase()) || (search.replace(/\D/g, '').length >= 3 && c.phone.replace(/\D/g, '').includes(search.replace(/\D/g, ''))))
+    : clients;
+  const clash = [...clashes.values()][0];
+  const firstEv = events[0];
+  const lb = firstEv && isDateStr(firstEv.date) && isTimeStr(firstEv.start_time) ? leaveBy(firstEv.date, firstEv.start_time, firstEv.travel_min) : null;
+  const monthName = date ? fmtDate(date, 'short').split(' ').slice(1).join(' ') : fmtDate(today, 'short').split(' ').slice(1).join(' ');
 
   return (
     <div className="app">
       <div className="scroll">
-        <div className="topbar">
-          <button className="linkbtn plain" onClick={() => (confirm('Leave without saving this booking?') ? go('') : null)}>
-            Cancel
+        <div className="topbar" style={{ justifyContent: 'flex-start', gap: 12 }}>
+          <button className="backbtn" aria-label="Cancel" onClick={() => (client || pkgId || date ? confirm('Leave without saving this booking?') && go('') : go(''))}>
+            <Icon name="back" size={20} />
           </button>
-          <span style={{ fontSize: 13, color: 'var(--grey)' }}>Step {step} of 4</span>
+          <div>
+            <h1 style={{ fontSize: 17, fontWeight: 600 }}>New booking</h1>
+            <div className="eyebrow" style={{ fontSize: 12 }}>4 quick taps</div>
+          </div>
         </div>
-        <div className="progress" aria-hidden="true">
-          {[1, 2, 3, 4].map((i) => (
-            <span key={i} className={i <= step ? 'on' : ''} />
-          ))}
-        </div>
-        <Head eyebrow={eyebrows[step - 1]} title={stepTitles[step - 1]} sub={step === 3 ? 'Each event is checked against your diary. Leave-by time includes travel.' : undefined} />
 
-        {step === 1 && (
-          <>
-            {!newClient ? (
-              <>
-                <div className="search" style={{ marginTop: 16 }}>
-                  <input type="search" aria-label="Find a client" placeholder="Search by name or phone" value={search} onChange={(e) => setSearch(e.target.value)} />
-                </div>
-                <Label>{search ? 'Matches' : 'Recent clients'}</Label>
-                {clients
-                  .filter((c) => !search || c.name.toLowerCase().includes(search.toLowerCase()) || (search.replace(/\D/g, '').length >= 3 && c.phone.replace(/\D/g, '').includes(search.replace(/\D/g, ''))))
-                  .slice(0, search ? 20 : 6)
-                  .map((c) => (
-                    <label className="radio" key={c.id}>
-                      <input type="radio" name="client" checked={clientId === c.id} onChange={() => setClientId(c.id)} />
-                      <span className="body">
-                        <span className="main">{c.name}</span>
-                        <span className="det">{[fmtPhone(c.phone), c.city, c.source].filter(Boolean).join(' · ')}</span>
-                      </span>
-                    </label>
-                  ))}
-                <button className="btn dashed block" style={{ marginTop: 14 }} onClick={() => setNewClient({ name: search && !/\d/.test(search) ? search : '', phone: /\d{5,}/.test(search) ? search : '' })}>
-                  + Add new client
-                </button>
-              </>
-            ) : (
-              <>
-                <Field label="Client’s name">
-                  <input value={newClient.name} onChange={(e) => setNewClient({ ...newClient, name: e.target.value })} autoFocus />
-                </Field>
-                <Field label="Phone (WhatsApp)">
-                  <input type="tel" inputMode="tel" value={newClient.phone} onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })} placeholder="98250 12345" />
-                </Field>
-                <button className="tlink" style={{ marginTop: 10 }} onClick={() => setNewClient(null)}>
-                  Choose an existing client instead
-                </button>
-              </>
-            )}
-            <Label>How did they find you?</Label>
-            <Chips options={SOURCES} value={source} onChange={(v) => setSource(source === v ? '' : v)} label="Source" />
-          </>
-        )}
-
-        {step === 2 && (
-          <>
-            <Chips
-              options={CATEGORIES}
-              value={category}
-              onChange={(v) => {
-                setCategory(v);
-                setPkgId('');
-                setEvents([]);
-              }}
-              label="Type"
-            />
-            <Label>Package</Label>
-            {pkgsForCat.map((p) => (
-              <label className="radio" key={p.id}>
-                <input type="radio" name="pkg" checked={pkgId === p.id} onChange={() => { setPkgId(p.id); setEvents([]); }} />
-                <span className="body">
-                  <span className="main">{p.name}</span>
-                  {p.description && <span className="det">{p.description}</span>}
+        <h2 className="label">1. Who is it for?</h2>
+        {!newClient && !searching && (
+          <div className="chips row" style={{ gap: 4 }}>
+            <button className="tile" style={{ width: 64, flexShrink: 0 }} onClick={() => setNewClient({ name: '', phone: '' })}>
+              <i style={{ width: 52, height: 52, borderRadius: 26, border: '1.5px dashed var(--brand)', color: 'var(--brand)' }}>
+                <Icon name="plus" size={22} />
+              </i>
+              New
+            </button>
+            <button className="tile" style={{ width: 64, flexShrink: 0 }} onClick={() => setSearching(true)}>
+              <i style={{ width: 52, height: 52, borderRadius: 26, background: '#fff', boxShadow: 'var(--shadow)' }}>
+                <Icon name="search" size={20} />
+              </i>
+              Search
+            </button>
+            {clients.slice(0, 12).map((c) => (
+              <button key={c.id} className="tile" style={{ width: 64, flexShrink: 0, fontWeight: clientId === c.id ? 600 : 500 }} aria-pressed={clientId === c.id} onClick={() => setClientId(c.id)}>
+                <span style={{ position: 'relative', display: 'inline-flex' }}>
+                  <Avatar name={c.name} size={52} />
+                  {clientId === c.id && (
+                    <span style={{ position: 'absolute', right: -2, bottom: -2, width: 20, height: 20, borderRadius: 10, background: 'var(--green)', border: '2px solid #fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      <Icon name="check" size={11} color="#fff" stroke={3.4} />
+                    </span>
+                  )}
                 </span>
-                <span className="price">{inr(p.price)}</span>
-              </label>
+                <span style={{ maxWidth: 64, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name.split(' ')[0]}</span>
+              </button>
             ))}
-            <label className="radio">
-              <input type="radio" name="pkg" checked={pkgId === 'custom'} onChange={() => { setPkgId('custom'); setEvents([]); }} />
-              <span className="body">
-                <span className="main">Custom price</span>
-                <span className="det">Type your own service and price</span>
-              </span>
-            </label>
-            {pkgId === 'custom' && (
-              <div className="grid2">
-                <Field label="Service">
-                  <input value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} placeholder={category} />
-                </Field>
-                <Field label="Price (₹)">
-                  <input inputMode="decimal" value={custom.price} onChange={(e) => setCustom({ ...custom, price: e.target.value })} placeholder="0" />
-                </Field>
-              </div>
-            )}
-            {addonList.length > 0 && <Label>Add-ons</Label>}
-            {addonList.map((a) =>
-              a.per_person ? (
-                <div className="radio" key={a.id}>
-                  <span className="body">
-                    <span className="main">{a.name}</span>
-                    <span className="det">{inr(a.price)} per person</span>
+          </div>
+        )}
+        {searching && !newClient && (
+          <div className="card" style={{ padding: 10 }}>
+            <div className="search">
+              <Icon name="search" size={18} color="var(--grey)" />
+              <input type="search" autoFocus aria-label="Search clients" placeholder="Name or phone" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </div>
+            <div style={{ maxHeight: 220, overflowY: 'auto', marginTop: 6 }}>
+              {matches.slice(0, 30).map((c) => (
+                <button
+                  key={c.id}
+                  style={{ display: 'flex', gap: 10, alignItems: 'center', width: '100%', padding: '8px 4px', border: 'none', background: clientId === c.id ? 'var(--brand-bg)' : 'none', borderRadius: 12, textAlign: 'left' }}
+                  onClick={() => {
+                    setClientId(c.id);
+                    setSearching(false);
+                    setSearch('');
+                  }}
+                >
+                  <Avatar name={c.name} size={34} />
+                  <span>
+                    <b style={{ fontSize: 14, fontWeight: 600 }}>{c.name}</b>
+                    <br />
+                    <span style={{ fontSize: 12, color: 'var(--grey)' }}>{fmtPhone(c.phone)}</span>
                   </span>
-                  <div className="stepper">
-                    <button type="button" aria-label={`One less: ${a.name}`} onClick={() => setAddons({ ...addons, [a.id]: Math.max(0, (addons[a.id] ?? 0) - 1) })}>
-                      −
-                    </button>
-                    <span>{addons[a.id] ?? 0}</span>
-                    <button type="button" aria-label={`One more: ${a.name}`} onClick={() => setAddons({ ...addons, [a.id]: Math.min(20, (addons[a.id] ?? 0) + 1) })}>
-                      +
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <label className="radio" key={a.id}>
-                  <input type="checkbox" checked={(addons[a.id] ?? 0) > 0} onChange={(e) => setAddons({ ...addons, [a.id]: e.target.checked ? 1 : 0 })} />
-                  <span className="body">
-                    <span className="main">{a.name}</span>
-                    {a.description && <span className="det">{a.description}</span>}
-                  </span>
-                  <span className="price">{inr(a.price)}</span>
-                </label>
-              ),
-            )}
-          </>
+                </button>
+              ))}
+              {matches.length === 0 && <p className="sub" style={{ padding: 8 }}>No match. Tap “New” to add her.</p>}
+            </div>
+            <button className="tlink" onClick={() => setSearching(false)}>
+              Close search
+            </button>
+          </div>
+        )}
+        {newClient && (
+          <div className="card">
+            <div className="grid2" style={{ gap: '0 8px' }}>
+              <Field label="Name">
+                <input value={newClient.name} autoFocus onChange={(e) => setNewClient({ ...newClient, name: e.target.value })} />
+              </Field>
+              <Field label="WhatsApp no.">
+                <input type="tel" inputMode="tel" value={newClient.phone} onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })} />
+              </Field>
+            </div>
+            <button className="tlink" onClick={() => setNewClient(null)}>
+              Pick an existing client instead
+            </button>
+          </div>
         )}
 
-        {step === 3 && (
+        <h2 className="label">2. What service?</h2>
+        <div className="chips">
+          {packages.map((p) => (
+            <button key={p.id} className="chip" aria-pressed={pkgId === p.id} onClick={() => pickPackage(p.id)}>
+              {p.name}
+              <small>{inr(p.price)}</small>
+            </button>
+          ))}
+          <button className="chip" aria-pressed={pkgId === 'custom'} onClick={() => pickPackage('custom')}>
+            Custom
+            <small>your price</small>
+          </button>
+          {addonList.length > 0 && (
+            <button className="chip" aria-pressed={showAddons} onClick={() => setShowAddons(!showAddons)}>
+              + Add-ons
+              <small>{Object.values(addons).some((n) => n > 0) ? `${Object.values(addons).filter((n) => n > 0).length} added` : 'family, lashes…'}</small>
+            </button>
+          )}
+        </div>
+        {pkgId === 'custom' && (
+          <div className="grid2" style={{ gap: '0 8px' }}>
+            <Field label="Service">
+              <input value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} placeholder="Makeup" />
+            </Field>
+            <Field label="Price (₹)">
+              <input inputMode="decimal" value={custom.price} onChange={(e) => setCustom({ ...custom, price: e.target.value })} />
+            </Field>
+          </div>
+        )}
+        {showAddons && (
+          <div className="kvs" style={{ marginTop: 10 }}>
+            {addonList.map((a) => (
+              <div className="radio" key={a.id}>
+                <span className="body">
+                  <span className="main">{a.name}</span>
+                  <span className="det">
+                    {inr(a.price)}
+                    {a.per_person ? ' per person' : ''}
+                  </span>
+                </span>
+                <div className="stepper">
+                  <button type="button" aria-label={`One less: ${a.name}`} onClick={() => setAddons({ ...addons, [a.id]: Math.max(0, (addons[a.id] ?? 0) - 1) })}>
+                    −
+                  </button>
+                  <span>{addons[a.id] ?? 0}</span>
+                  <button type="button" aria-label={`One more: ${a.name}`} onClick={() => setAddons({ ...addons, [a.id]: Math.min(a.per_person ? 20 : 1, (addons[a.id] ?? 0) + 1) })}>
+                    +
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <h2 className="label">
+          <span>3. When?</span>
+          {!multi && <span className="aside">{monthName}</span>}
+        </h2>
+        {multi && extraEvents ? (
           <>
-            <Label aside={`${events.length} event${events.length === 1 ? '' : 's'}`}>Events</Label>
-            {events.map((e, i) => (
+            <p className="sub" style={{ marginTop: -4, marginBottom: 8 }}>
+              This package has {extraEvents.length} events. Pick a date and time for each.
+            </p>
+            {extraEvents.map((e, i) => (
               <EventEditor
                 key={e.id}
                 ev={e}
-                clashText={clashes.get(e.id) ? `Clashes with ${db.clients.find((c) => c.id === clashes.get(e.id)!.otherBooking?.client_id)?.name ?? 'another booking'}, ${fmtTime(clashes.get(e.id)!.other.start_time)}` : ''}
-                onChange={(ne) => setEvents(events.map((x) => (x.id === e.id ? ne : x)))}
-                onRemove={events.length > 1 ? () => setEvents(events.filter((x) => x.id !== e.id)) : undefined}
                 index={i}
+                clashText={clashes.get(e.id) ? `Clashes with ${db.clients.find((c) => c.id === clashes.get(e.id)!.otherBooking?.client_id)?.name ?? 'another booking'} at ${fmtTime(clashes.get(e.id)!.other.start_time)}` : ''}
+                onChange={(ne) => setExtraEvents(extraEvents.map((x) => (x.id === e.id ? ne : x)))}
+                onRemove={extraEvents.length > 1 ? () => setExtraEvents(extraEvents.filter((x) => x.id !== e.id)) : undefined}
               />
             ))}
-            <button className="btn dashed block" style={{ marginTop: 12 }} onClick={() => setEvents([...events, ...makeEvents(category, 1, events.length ? addDays(events[events.length - 1].date || todayStr(), 1) : '').map((x) => ({ ...x, name: category === 'Bridal' ? BRIDAL_EVENTS[events.length] ?? 'Event' : x.name }))])}>
-              + Add event
-            </button>
           </>
+        ) : (
+          <>
+            <div className="days" role="group" aria-label="Date">
+              {strip.map((d) => (
+                <button key={d} className={'day outline' + (d === today ? ' today' : '')} aria-pressed={date === d} onClick={() => setDate(d)} aria-label={fmtDate(d, 'long')}>
+                  <small>{fmtDate(d, 'day').split(' ')[0]}</small>
+                  <b>{Number(d.slice(8))}</b>
+                  <span className="dots">{busyDays.has(d) && <i style={{ background: 'var(--orange)' }} />}</span>
+                </button>
+              ))}
+            </div>
+            <div className="chips row" style={{ marginTop: 8 }} role="group" aria-label="Time">
+              {TIMES.map((t) => (
+                <button key={t} className="chip" aria-pressed={time === t} onClick={() => setTime(t)}>
+                  {fmtTime(t).toUpperCase()}
+                </button>
+              ))}
+              <label className="chip" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                Other
+                <input type="time" aria-label="Other time" value={TIMES.includes(time) ? '' : time} onChange={(e) => setTime(e.target.value)} style={{ border: 'none', font: 'inherit', width: 90, background: 'transparent' }} />
+              </label>
+            </div>
+            <div className="grid2" style={{ gap: '0 8px' }}>
+              <Field label="Venue (optional)">
+                <input value={venue} onChange={(e) => setVenue(e.target.value)} placeholder="Home, hotel…" />
+              </Field>
+              <Field label="Travel time">
+                <select value={travel} onChange={(e) => setTravel(Number(e.target.value))}>
+                  {[0, 15, 30, 45, 60, 90, 120].map((m) => (
+                    <option key={m} value={m}>
+                      {m === 0 ? 'At studio' : m < 60 ? `${m} min` : `${m / 60} h${m % 60 ? ' 30m' : ''}`}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          </>
+        )}
+        {events.length > 0 && !multi && (
+          <div className={'banner ' + (clash ? 'warn' : 'ok')} style={{ marginTop: 10 }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Icon name={clash ? 'alert' : 'check'} size={16} />
+              {clash
+                ? `Clashes with ${db.clients.find((c) => c.id === clash.otherBooking?.client_id)?.name ?? 'another booking'} at ${fmtTime(clash.other.start_time)}`
+                : `You're free${lb && firstEv.travel_min ? ` · leave by ${fmtTime(lb.time)}${lb.date !== firstEv.date ? ' (night before)' : ''}` : ''}`}
+            </span>
+          </div>
         )}
 
-        {step === 4 && client && (
-          <>
-            <Label>Summary</Label>
-            <div className="kv">
-              <span>Client</span>
-              <span>{client.name}</span>
-            </div>
-            {items.map((it, i) => (
-              <div className="kv" key={i}>
-                <span>
-                  {it.name}
-                  {it.qty > 1 ? ` × ${it.qty}` : ''}
-                </span>
-                <span>{inr(it.price * it.qty)}</span>
-              </div>
-            ))}
-            <div className="kv">
-              <span>Dates</span>
-              <span>{events.length > 1 ? `${fmtDate(events[0].date, 'dm')} to ${fmtDate(events[events.length - 1].date)}` : events[0] ? `${fmtDate(events[0].date, 'day')}, ${fmtTime(events[0].start_time)}` : ''}</span>
-            </div>
-            <div className="kv">
-              <span>Total</span>
-              <span className="strong">{inr(total)}</span>
-            </div>
-            <Label>Advance amount</Label>
-            <Chips options={['25%', '40%', '50%', 'Custom']} value={advPct} onChange={(v) => { setAdvPct(v); if (v === 'Custom') setAdvance(String(advanceAmt || '')); }} label="Advance" />
-            <label className="search" style={{ marginTop: 10, borderColor: 'var(--ink)' }}>
-              <span style={{ fontSize: 22, fontWeight: 600 }}>₹</span>
-              <input aria-label="Advance amount" inputMode="decimal" style={{ fontSize: 22, fontWeight: 600 }} value={advPct === 'Custom' ? advance : String(advanceAmt)} onChange={(e) => { setAdvPct('Custom'); setAdvance(e.target.value); }} />
-              <span style={{ fontSize: 12, color: 'var(--grey)', whiteSpace: 'nowrap' }}>Balance {inr(Math.max(0, total - (advanceAmt || 0)))}</span>
-            </label>
-            <Chips options={PAY_MODES} value={mode} onChange={setMode} label="Paid by" />
-            <p className="sub" style={{ fontSize: 13 }}>
-              No advance yet? Enter 0. The dates are held for {settings?.hold_hours ?? 48} hours, then shown as “Hold expired”.
-            </p>
-            <Field label="Notes (optional)">
-              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything to remember" />
-            </Field>
-            <button className="tlink grey" style={{ marginTop: 10 }} disabled={busy} onClick={() => confirmBooking(true)}>
-              Save as enquiry only (don’t hold the dates)
-            </button>
-          </>
+        <h2 className="label">4. Advance received</h2>
+        <Chips options={advOptions} value={advOptions.find((o) => o === advChoice) ?? ''} onChange={setAdvChoice} label="Advance" />
+        {advChoice.startsWith('Other') && (
+          <Field label="Advance amount (₹)">
+            <input inputMode="decimal" value={advCustom} onChange={(e) => setAdvCustom(e.target.value)} autoFocus />
+          </Field>
         )}
+        {advanceAmt > 0 && (
+          <div className="chips" style={{ marginTop: 10 }}>
+            {PAY_MODES.map((m) => (
+              <button key={m} className="chip" style={{ minHeight: 34, padding: '4px 12px' }} aria-pressed={mode === m} onClick={() => setMode(m)}>
+                {m}
+              </button>
+            ))}
+          </div>
+        )}
+        {advChoice.startsWith('Later') && <p className="sub">Dates are held for {settings?.hold_hours ?? 48} hours until the advance comes in.</p>}
         {err && (
           <p className="formerr" role="alert">
             {err}
           </p>
         )}
       </div>
-      <div className="footer">
-        {step >= 2 && (
-          <div className="total">
-            <span className={step === 3 && clashes.size ? 'red strong' : 'grey'} style={{ fontSize: 13 }}>
-              {step === 3 && clashes.size ? `${clashes.size} clash${clashes.size > 1 ? 'es' : ''} to resolve` : step === 4 ? `Advance ${inr(advanceAmt || 0)}` : 'Total so far'}
-            </span>
-            <b>{inr(total)}</b>
-          </div>
-        )}
-        <div className={'btnrow ' + (step > 1 ? 'onetwo' : '')} style={{ marginTop: 0 }}>
-          {step > 1 && (
-            <button className="btn outline" onClick={() => { setErr(''); setStep(step - 1); }}>
-              Back
-            </button>
-          )}
-          {step < 4 ? (
-            <button className="btn" onClick={next}>
-              {['Next: service', 'Next: dates', 'Next: advance'][step - 1]}
-            </button>
-          ) : (
-            <button className="btn" disabled={busy} onClick={() => confirmBooking(false)}>
-              {busy ? 'Saving…' : advanceAmt > 0 ? 'Confirm booking' : 'Hold the dates'}
-            </button>
-          )}
+      <div className="footer" style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <div style={{ flexShrink: 0 }}>
+          <div className="eyebrow" style={{ fontSize: 11 }}>Total</div>
+          <div style={{ fontSize: 18, fontWeight: 700 }}>{inr(total)}</div>
         </div>
+        <button className="btn" style={{ flex: 1 }} disabled={busy} onClick={confirmBooking}>
+          {busy ? 'Saving…' : advanceAmt > 0 || !advChoice ? 'Confirm booking' : 'Hold the dates'}
+        </button>
       </div>
     </div>
   );
@@ -506,8 +530,8 @@ function Done({ done }: { done: { bookingId: string; status: 'confirmed' | 'held
           <a className="btn outline" href={'#/booking/' + done.bookingId}>
             Open booking
           </a>
-          <button className="btn" onClick={() => openExternal(waLink(done.phone, done.message))}>
-            <WhatsAppIcon />
+          <button className="btn" style={{ background: 'var(--green)' }} onClick={() => openExternal(waLink(done.phone, done.message))}>
+            <Icon name="chat" size={18} />
             Send on WhatsApp
           </button>
         </div>

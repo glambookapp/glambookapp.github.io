@@ -2,6 +2,8 @@ import React, { useEffect, useState, useSyncExternalStore, type ReactNode } from
 import { store } from '../lib/store';
 import type { DB } from '../lib/types';
 import type { Tone } from '../lib/logic';
+import { Avatar, Icon } from './icons';
+export { Avatar, Icon };
 
 export function useDB(): DB {
   useSyncExternalStore(store.subscribe, store.getVersion, store.getVersion);
@@ -79,20 +81,63 @@ export function useAction() {
 
 // ---------- layout ----------
 export function Nav({ active }: { active: 'today' | 'diary' | 'clients' | 'money' }) {
-  const items: [string, string, typeof active][] = [
-    ['', 'TODAY', 'today'],
-    ['diary', 'DIARY', 'diary'],
-    ['clients', 'CLIENTS', 'clients'],
-    ['money', 'MONEY', 'money'],
+  const items: [string, string, typeof active, string][] = [
+    ['', 'Home', 'today', 'home'],
+    ['diary', 'Calendar', 'diary', 'cal'],
+    ['clients', 'Clients', 'clients', 'users'],
+    ['money', 'Money', 'money', 'chart'],
   ];
+  const link = ([href, label, key, icon]: (typeof items)[number]) => (
+    <a key={key} href={'#/' + href} aria-current={active === key ? 'page' : undefined}>
+      <Icon name={icon} size={22} />
+      {label}
+    </a>
+  );
   return (
     <nav className="nav" aria-label="Main">
-      {items.map(([href, label, key]) => (
-        <a key={key} href={'#/' + href} aria-current={active === key ? 'page' : undefined}>
-          {label}
-        </a>
-      ))}
+      {link(items[0])}
+      {link(items[1])}
+      <a className="fab" href="#/new" aria-label="New booking">
+        <Icon name="plus" size={28} stroke={2.6} />
+      </a>
+      {link(items[2])}
+      {link(items[3])}
     </nav>
+  );
+}
+
+/** Hides money totals until the eye is tapped. Remembered on this phone; hidden by default. */
+export function useHideAmounts(): [boolean, () => void] {
+  const read = () => {
+    try {
+      return localStorage.getItem('gb-hide-amounts') !== 'no';
+    } catch {
+      return true;
+    }
+  };
+  const [hidden, setHidden] = useState(read);
+  useEffect(() => {
+    const on = () => setHidden(read());
+    window.addEventListener('gb-hide-amounts', on);
+    return () => window.removeEventListener('gb-hide-amounts', on);
+  }, []);
+  const toggle = () => {
+    try {
+      localStorage.setItem('gb-hide-amounts', hidden ? 'no' : 'yes');
+    } catch {}
+    setHidden(!hidden);
+    window.dispatchEvent(new Event('gb-hide-amounts'));
+  };
+  return [hidden, toggle];
+}
+
+export const HIDDEN_AMOUNT = '₹ ••••••';
+
+export function EyeButton({ hidden, onToggle }: { hidden: boolean; onToggle: () => void }) {
+  return (
+    <button className="eye" onClick={onToggle} aria-label={hidden ? 'Show amounts' : 'Hide amounts'} aria-pressed={!hidden}>
+      <Icon name={hidden ? 'eyeoff' : 'eye'} size={18} />
+    </button>
   );
 }
 
@@ -107,9 +152,8 @@ export function TopBar({ left, right }: { left?: ReactNode; right?: ReactNode })
 
 export function BackLink({ label, to }: { label: string; to?: string }) {
   return (
-    <button className="linkbtn plain" style={{ marginLeft: -4 }} onClick={() => (to !== undefined ? go(to) : back())}>
-      <Chevron dir="left" />
-      {label}
+    <button className="backbtn" aria-label={'Back to ' + label} onClick={() => (to !== undefined ? go(to) : back())}>
+      <Icon name="back" size={20} />
     </button>
   );
 }
@@ -133,31 +177,39 @@ export function Label({ children, aside, mt }: { children: ReactNode; aside?: Re
   );
 }
 
-export function Item({ name, status, tone, line, line2, links, onClick, bar }: { name: ReactNode; status?: ReactNode; tone?: Tone; line?: ReactNode; line2?: ReactNode; links?: ReactNode; onClick?: () => void; bar?: Tone }) {
+export function Item({ name, status, tone, line, line2, links, onClick, bar, avatar, lead, trail }: { name: ReactNode; status?: ReactNode; tone?: Tone; line?: ReactNode; line2?: ReactNode; links?: ReactNode; onClick?: () => void; bar?: Tone; avatar?: string; lead?: ReactNode; trail?: ReactNode }) {
   const inner = (
     <>
-      <span className={'bar ' + (bar ?? tone ?? 'grey')} />
+      {lead}
+      {avatar && <Avatar name={avatar} size={42} />}
       <span className="body">
         <span className="row1">
           <span className="name">{name}</span>
-          {status && <span className={'status ' + (tone ?? 'grey')}>{status}</span>}
+          {status && !trail && <span className={'status ' + (tone ?? 'grey')}>{status}</span>}
         </span>
         {line && <span className="line">{line}</span>}
         {line2 && <span className="line2">{line2}</span>}
+        {status && trail && (
+          <span className="statusrow">
+            <span className={'status ' + (tone ?? 'grey')}>{status}</span>
+          </span>
+        )}
         {links && (
           <span className="links" onClick={(e) => e.stopPropagation()}>
             {links}
           </span>
         )}
       </span>
+      {trail && <span style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>{trail}</span>}
     </>
   );
+  const cls = 'item ' + (bar ?? tone ?? 'grey');
   return onClick ? (
-    <div className="item" role="button" tabIndex={0} onClick={onClick} onKeyDown={(e) => (e.key === 'Enter' ? onClick() : undefined)} style={{ cursor: 'pointer' }}>
+    <div className={cls} role="button" tabIndex={0} onClick={onClick} onKeyDown={(e) => (e.key === 'Enter' ? onClick() : undefined)} style={{ cursor: 'pointer' }}>
       {inner}
     </div>
   ) : (
-    <div className="item">{inner}</div>
+    <div className={cls}>{inner}</div>
   );
 }
 
@@ -170,13 +222,14 @@ export function KV({ k, v, tone, strong }: { k: ReactNode; v: ReactNode; tone?: 
   );
 }
 
-export function Chips<T extends string>({ options, value, onChange, label }: { options: readonly T[] | T[]; value: T | T[]; onChange: (v: T) => void; label?: string }) {
+export function Chips<T extends string>({ options, value, onChange, label, row }: { options: readonly T[] | T[]; value: T | T[]; onChange: (v: T) => void; label?: string; row?: boolean }) {
   const sel = Array.isArray(value) ? value : [value];
   return (
-    <div className="chips" role="group" aria-label={label}>
+    <div className={'chips' + (row ? ' row' : '')} role="group" aria-label={label}>
       {options.map((o) => (
         <button key={o} type="button" className="chip" aria-pressed={sel.includes(o)} onClick={() => onChange(o)}>
-          {o}
+          {o.split('|')[0]}
+          {o.includes('|') && <small>{o.split('|')[1]}</small>}
         </button>
       ))}
     </div>
@@ -285,3 +338,17 @@ export function Empty({ children }: { children: ReactNode }) {
 }
 
 export const Fragment = React.Fragment;
+
+export function ContactButtons({ phone, text }: { phone: string; text: string }) {
+  if (!phone) return null;
+  return (
+    <>
+      <a className="roundbtn blue" href={telLink(phone)} aria-label="Call">
+        <Icon name="phone" size={17} />
+      </a>
+      <button className="roundbtn green" aria-label="WhatsApp" onClick={() => openExternal(waLink(phone, text))}>
+        <Icon name="chat" size={17} />
+      </button>
+    </>
+  );
+}
