@@ -1,0 +1,33 @@
+{
+  "name": "glambook",
+  "version": "1.0.0",
+  "description": "Bookings, clients and payments app for makeup artists",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p . && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:db": "node tests/sql/schema.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource/outfit": "^5.3.1",
+    "@supabase/supabase-js": "^2.120.0",
+    "idb-keyval": "^6.3.0",
+    "qrcode-generator": "^2.0.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@playwright/test": "^1.65.2",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^6.3.1",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "type": "module"
+}

@@ -1,0 +1,134 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { getClient, supabaseRemote } from './remote';
+import { store } from './store';
+import { ensureSettings, seedDemo } from './seed';
+
+export type Config = { mode: 'demo' } | { mode: 'cloud'; url: string; key: string };
+
+const CFG = 'gb-config';
+const LAST_USER = 'gb-last-user';
+
+export function readConfig(): Config | null {
+  try {
+    const c = JSON.parse(localStorage.getItem(CFG) || 'null');
+    if (c?.mode === 'demo') return c;
+    if (c?.mode === 'cloud' && typeof c.url === 'string' && typeof c.key === 'string') return c;
+  } catch {}
+  return null;
+}
+
+export function writeConfig(c: Config | null) {
+  try {
+    if (c) localStorage.setItem(CFG, JSON.stringify(c));
+    else localStorage.removeItem(CFG);
+  } catch {
+    throw new Error('This browser is blocking storage. Turn off private browsing and try again.');
+  }
+}
+
+export function cleanUrl(u: string): string {
+  let s = u.trim().replace(/\/+$/, '');
+  if (s && !/^https?:\/\//.test(s)) s = 'https://' + s;
+  return s.replace(/\/rest\/v1$/, '');
+}
+
+export function client(): SupabaseClient | null {
+  const c = readConfig();
+  return c?.mode === 'cloud' ? getClient(c.url, c.key) : null;
+}
+
+export type Phase = 'setup' | 'login' | 'ready';
+
+/** Starts the app. Never blocks on the internet: if offline, the last account's phone copy opens. */
+export async function boot(): Promise<Phase> {
+  const cfg = readConfig();
+  if (!cfg) return 'setup';
+  if (cfg.mode === 'demo') {
+    await store.open('demo', null);
+    await seedDemo();
+    return 'ready';
+  }
+  const sb = getClient(cfg.url, cfg.key);
+  let userId: string | null = null;
+  try {
+    const { data } = await sb.auth.getSession();
+    userId = data.session?.user?.id ?? null;
+  } catch {
+    userId = null;
+  }
+  if (!userId) {
+    // Offline with an expired token: still open the saved copy so work can continue.
+    let last: string | null = null;
+    try {
+      last = localStorage.getItem(LAST_USER);
+    } catch {}
+    if (last && navigator.onLine === false) userId = last;
+  }
+  if (!userId) return 'login';
+  await openCloud(userId);
+  return 'ready';
+}
+
+export async function openCloud(userId: string) {
+  const sb = client();
+  if (!sb) throw new Error('Not connected');
+  try {
+    localStorage.setItem(LAST_USER, userId);
+  } catch {}
+  await store.open(userId, supabaseRemote(sb));
+  await store.sync();
+  if (store.status.state === 'idle') await ensureSettings();
+}
+
+export async function signIn(email: string, password: string) {
+  const sb = client();
+  if (!sb) throw new Error('Not connected');
+  const { data, error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
+  if (error) throw new Error(friendlyAuth(error.message));
+  await openCloud(data.user.id);
+}
+
+export async function signUp(email: string, password: string) {
+  const sb = client();
+  if (!sb) throw new Error('Not connected');
+  const { data, error } = await sb.auth.signUp({ email: email.trim(), password });
+  if (error) throw new Error(friendlyAuth(error.message));
+  if (!data.session) return 'confirm-email' as const;
+  await openCloud(data.user!.id);
+  return 'ok' as const;
+}
+
+export async function signOut() {
+  const sb = client();
+  try {
+    await sb?.auth.signOut();
+  } catch {}
+  try {
+    localStorage.removeItem(LAST_USER);
+  } catch {}
+}
+
+function friendlyAuth(msg: string): string {
+  if (/invalid login/i.test(msg)) return 'Wrong email or password.';
+  if (/email not confirmed/i.test(msg)) return 'Please open the confirmation email first, then sign in.';
+  if (/signups not allowed|signup is disabled/i.test(msg)) return 'New sign-ups are turned off for this app.';
+  if (/password should be/i.test(msg)) return 'Password must be at least 8 characters.';
+  if (/fetch|network|load failed/i.test(msg)) return 'No internet connection. Try again when you’re online.';
+  return msg;
+}
+
+/** Checks the Supabase address and key before saving them. */
+export async function testConnection(url: string, key: string): Promise<void> {
+  const u = cleanUrl(url);
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.(co|in|net)$/i.test(u) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(u)) {
+    throw new Error('That doesn’t look like a Supabase project URL. It should look like https://abcd1234.supabase.co');
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${u}/auth/v1/settings`, { headers: { apikey: key.trim() } });
+  } catch {
+    throw new Error('Couldn’t reach that address. Check the URL and your internet.');
+  }
+  if (res.status === 401 || res.status === 403) throw new Error('The project accepted the address but not the key. Copy the “anon public” key again.');
+  if (!res.ok) throw new Error(`Supabase answered with an error (${res.status}).`);
+}
